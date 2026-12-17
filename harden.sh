@@ -15,14 +15,14 @@
 #   sudo sh harden.sh --remove   undo
 #
 # Takes effect at the next boot. To switch a running system over without rebooting, once no game is
-# running:   udisksctl unmount -b /dev/nvme0n1p3 && sudo mount /media/barnabe/DISK
+# running:   udisksctl unmount -b /dev/nvme0n1p3 && udisksctl mount -b /dev/nvme0n1p3
 set -eu
 
-VERSION=0.1.0
+VERSION=0.1.1
 UUID=027ADB677ADB564F            # /dev/nvme0n1p3, NTFS, label DISK
 MOUNTPOINT=/media/barnabe/DISK   # what the imports' symlinks point at
 FSTYPE=ntfs-3g                   # Zorin blacklists the kernel ntfs3 driver, and it is not needed
-OPTIONS="ro,nofail,nodev,nosuid,uid=1000,gid=1000,windows_names,x-systemd.device-timeout=10s,x-gvfs-show"
+OPTIONS="ro,nofail,nodev,nosuid,uid=1000,gid=1000,umask=022,windows_names,x-systemd.device-timeout=10s,x-gvfs-show"
 MARK="# xodus-windows-import: Windows disk, read-only at boot (harden.sh)"
 FSTAB=${FSTAB:-/etc/fstab}
 
@@ -32,9 +32,19 @@ show_entry() { grep -F -A1 "$MARK" "$FSTAB"; }
 
 case "${1:-}" in
     --dry-run)
-        if present; then echo "$FSTAB already has the entry:"; show_entry; exit 0; fi
+        entry_line=$(printf 'UUID=%s\t%s\t%s\t%s\t0\t0' "$UUID" "$MOUNTPOINT" "$FSTYPE" "$OPTIONS")
+        if present; then
+            if grep -qF "$entry_line" "$FSTAB" 2>/dev/null; then
+                echo "$FSTAB already has the current entry:"
+                show_entry
+            else
+                echo "would update entry in $FSTAB to:"
+                printf '%s\n%s\n' "$MARK" "$entry_line"
+            fi
+            exit 0
+        fi
         echo "would append to $FSTAB:"
-        printf '\n%s\nUUID=%s\t%s\t%s\t%s\t0\t0\n' "$MARK" "$UUID" "$MOUNTPOINT" "$FSTYPE" "$OPTIONS"
+        printf '\n%s\n%s\n' "$MARK" "$entry_line"
         exit 0
         ;;
     --remove)
@@ -60,13 +70,31 @@ case "${1:-}" in
 esac
 
 need_root
-if present; then echo "$FSTAB already has the entry:"; show_entry; exit 0; fi
-device=$(blkid -U "$UUID") || device=""
-[ -n "$device" ] || { echo "harden.sh: no disk has UUID $UUID; is the Windows disk connected?" >&2; exit 1; }
-
-backup="$FSTAB.bak-xodus-$(date +%Y%m%d-%H%M%S)"
-cp -p "$FSTAB" "$backup"
-printf '\n%s\nUUID=%s\t%s\t%s\t%s\t0\t0\n' "$MARK" "$UUID" "$MOUNTPOINT" "$FSTYPE" "$OPTIONS" >> "$FSTAB"
+entry_line=$(printf 'UUID=%s\t%s\t%s\t%s\t0\t0' "$UUID" "$MOUNTPOINT" "$FSTYPE" "$OPTIONS")
+if present; then
+    if grep -qF "$entry_line" "$FSTAB" 2>/dev/null; then
+        echo "$FSTAB already has the current entry:"
+        show_entry
+        exit 0
+    fi
+    # Replace older harden.sh entry in place (e.g. adding umask=022).
+    backup="$FSTAB.bak-xodus-$(date +%Y%m%d-%H%M%S)"
+    cp -p "$FSTAB" "$backup"
+    tmp="$FSTAB.xodus-tmp"
+    awk -v mark="$MARK" -v prefix="UUID=$UUID" -v repl="$entry_line" '
+        $0 == mark { print; repl_next = 1; next }
+        repl_next && index($0, prefix) == 1 { print repl; repl_next = 0; next }
+        { repl_next = 0; print }' "$FSTAB" > "$tmp"
+    cat "$tmp" > "$FSTAB"
+    rm -f "$tmp"
+else
+    device=$(blkid -U "$UUID") || device=""
+    [ -n "$device" ] || { echo "harden.sh: no disk has UUID $UUID; is the Windows disk connected?" >&2; exit 1; }
+    backup="$FSTAB.bak-xodus-$(date +%Y%m%d-%H%M%S)"
+    cp -p "$FSTAB" "$backup"
+    printf '\n%s\n%s\n' "$MARK" "$entry_line" >> "$FSTAB"
+fi
+device=$(blkid -U "$UUID") || device="/dev/nvme0n1p3"
 
 restore() {
     cat "$backup" > "$FSTAB"
@@ -88,4 +116,4 @@ show_entry
 echo
 echo "From the next boot on, $device is mounted read-only at $MOUNTPOINT before anything else starts."
 echo "To switch this running system over without rebooting, once no game is running:"
-echo "  udisksctl unmount -b $device && sudo mount $MOUNTPOINT"
+echo "  udisksctl unmount -b $device && udisksctl mount -b $device"

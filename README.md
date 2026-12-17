@@ -7,11 +7,11 @@ your licence.
 
 | File | What it is |
 |---|---|
-| `xodusimport.py` 0.1.3 | scans `.GAMES`, builds a Nexus-compatible view of an install, verifies / refreshes / removes it, registers it in the launcher library |
+| `xodusimport.py` 0.2.4 | scans `.GAMES`, builds a Nexus-compatible view of a base game or standalone DLC, prunes uninstalled Intelligent Delivery stubs/chunks, verifies / refreshes / removes / registers it |
 | `xvdinfo.py` 0.1.0 | parses XVD / MSIXVC containers and hash-checks local files against the container's hash tree (no key, no network) |
-| `harden.sh` 0.1.0 | one fstab entry so the Windows disk is mounted read-only at every boot (needs sudo) |
-| `research/notes.md` | the technical record: container format, what `run` and the runtime require, experiment log |
-| `research/upstream.md` | the three upstream repositories, what was already declined, and how a PR could look |
+| `harden.sh` 0.1.1 | one fstab entry so the Windows disk is mounted read-only with `umask=022` at every boot (needs sudo) |
+| `research/notes.md` | the technical record: container format, what `run` and the runtime require, Intelligent Delivery stubs, DLC file bind mounts, Nexus 0.6.x checks, experiment log |
+| `research/upstream.md` | the upstream repositories, what was already declined, and the comment/PR options |
 | `research/xvdfiles.rs` | harness built against nexus-backend (commit `9b55c2d`) that lists package images exactly as `xodus-cli run` does |
 | `research/screenshots/` | the four imported games at their title screen |
 
@@ -29,15 +29,17 @@ Python 3 stdlib only. Run with `python3 -I` (the tools read files that come from
    those few files have to be real copies. Everything else can be a symlink.
 
 So an import is small. The four games below take **322 GiB** on the Windows disk; their imports hold
-**759 MiB** of real data in total:
+**760 MiB** of copied encrypted images/manifests plus **2.36 GiB** of copied `.xodus-streaming.msixvc`
+containers (default since 0.2.4 so **Nexus Launcher 0.6.x** accepts them via `O_NOFOLLOW`; pass
+`--symlink-container` on Nexus 0.5.1 to keep the 0-byte container symlink):
 
 ```
 ~/Games/Xodus Nexus/<Game>/
-  .xodus-streaming.msixvc -> …/.GAMES/<Game>/<GUID>      symlink, so it follows Windows updates
-  appxmanifest.xml, MicrosoftGame.config, …               real files, taken from the container's package table
+  .xodus-streaming.msixvc                                 regular copy of <GUID> (or symlink with --symlink-container on 0.5.1)
+  appxmanifest.xml, MicrosoftGame.config, layout_*.xml    real files (manifests from container; layout XML pruned of uninstalled stubs)
   Phoenix/Binaries/WinGDK/HogwartsLegacy.exe              real copy of the ciphertext, zero-padded
-  Engine/, Phoenix/Content/, …                            symlinks into the NTFS tree
-  .xodus-import.json                                      what was copied (used by verify / refresh / remove)
+  Engine/, Phoenix/Content/, …                            symlinks into the NTFS tree (0-byte chunk stubs omitted)
+  .xodus-import.json                                      what was copied/omitted (used by verify / refresh / remove)
 ```
 
 ## Usage
@@ -47,10 +49,15 @@ python3 -I xodusimport.py mount                     # read-only mount through ud
 python3 -I xodusimport.py scan                      # which Windows installs can be imported, and why one cannot
 python3 -I xodusimport.py import '/media/barnabe/DISK/.GAMES/Hogwarts Legacy'
 python3 -I xodusimport.py verify  ~/Games/Xodus\ Nexus/Hogwarts-Legacy
-python3 -I xodusimport.py register ~/Games/Xodus\ Nexus/Hogwarts-Legacy    # launcher must be closed; --dry-run available
+python3 -I xodusimport.py register ~/Games/Xodus\ Nexus/Hogwarts-Legacy    # Nexus 0.5.1 (closed); on 0.6.x use Import Game in the UI
 ~/.config/xodus-nexus/shortcuts/launch-game <id>    # or just press Play in the launcher
 python3 -I xodusimport.py refresh ~/Games/Xodus\ Nexus/Hogwarts-Legacy      # after Windows updated the game
 python3 -I xodusimport.py unregister … && python3 -I xodusimport.py remove …
+
+# Standalone DLC in its own container (e.g. Cyberpunk 2077: Phantom Liberty):
+python3 -I xodusimport.py import '/media/barnabe/DISK/.GAMES/Cyberpunk 2077- Phantom Liberty'
+sudo python3 -I xodusimport.py mount-dlc ~/.local/share/xodus-nexus/content/<key>/9NMJD11KCRL0 --persist
+python3 -I xodusimport.py verify ~/.local/share/xodus-nexus/content/<key>/9NMJD11KCRL0
 ```
 
 Defaults on this machine: games in `/media/barnabe/DISK/.GAMES`, imports in `~/Games/Xodus Nexus`,
@@ -88,20 +95,28 @@ back to `ready`.
 - A rebuild (`refresh` after a game update) checks the whole directory first and refuses, without
   touching anything, if it finds files the tool did not create.
 
-## Results (2026-12-12)
+## Results (2026-12-12, updated 2026-12-17)
 
-Nexus Launcher 0.5.1, backend `xodus-nexus-backend-0.2.16`, Zorin OS, kernel 7.0, AMD GPU (radv),
-Windows volume mounted read-only through ntfs-3g. All four reach their title screen under the user's
-Xbox profile, register with `hr=00000000` and exit with code 0.
+Tested on Zorin OS, kernel 7.0, AMD GPU (`radv`), Windows volume mounted read-only through `ntfs-3g`
+with `umask=022` (`harden.sh` 0.1.1). All four base games reach their title screen under Nexus
+Launcher 0.5.1 (`xodus-nexus-backend-0.2.16`) with `hr=00000000` and exit code 0, and all four
+import as `installState: "ready"` in Nexus Launcher 0.6.2 (native Rust, `xodus-cli 0.2.22`).
 
-| Game | Encrypted images (real copies) | Zero-byte placeholders | Boot to title screen |
+| Game | Encrypted images (real copies) | Uninstalled chunk stubs omitted | Verified |
 |---|---|---|---|
-| Hogwarts Legacy 1.0.26.0 (74 GiB) | `HogwartsLegacy.exe` 327 MB + `CrashReportClient.exe` 19.6 MB | 36 | yes, after ~2.5 min of "Preparing Shaders" |
-| Cyberpunk 2077 2.5.3.0 (67 GiB) | `cpLauncher.exe` 85 MB | 6 | yes, ~1 min |
-| Forza Horizon 6 3.498.592.0 (150 GiB) | `forzahorizon6.exe` 184 MB | 1,079 | yes, ~1 min |
-| Palworld 1.10.2999.0 (31 GiB) | `Palworld-WinGDK-Shipping.exe` 154 MB + `CrashReportClient.exe` 22.9 MB | 0 | yes, ~1.5 min |
+| Hogwarts Legacy 1.0.26.0 (74 GiB) | `HogwartsLegacy.exe` 327 MB + `CrashReportClient.exe` 19.6 MB | 36 (12 chunks) | title screen on 0.5.1 (~2.5 min shader compile); `ready` on 0.6.2 |
+| Cyberpunk 2077 2.5.3.0 (67 GiB) | `cpLauncher.exe` 85 MB | 6 (6 voice chunks) | main menu + Settings -> Language on 0.5.1 (all 8 text + EN/FR voices); `ready` on 0.6.2 |
+| Forza Horizon 6 3.498.592.0 (150 GiB) | `forzahorizon6.exe` 184 MB | 1,078 (21 chunks; genuine empty `ForzaHorizon6.identity` preserved) | title screen on 0.5.1 (~1 min); `ready` on 0.6.2 |
+| Palworld 1.10.2999.0 / 1.10.6683.0 (31 GiB) | `Palworld-WinGDK-Shipping.exe` 154 MB + `CrashReportClient.exe` 22.9 MB | 0 | main menu on 0.5.1 (1.10.2999.0); updated via `refresh` to 1.10.6683.0; `ready` on 0.6.2 |
 
-Tested up to the title screen only. Starting a save game was not part of the test.
+Base games were tested up to the main menu / Settings only (starting a save game was not part of
+the test). Cyberpunk 2077: Phantom Liberty (30.11 GiB, `StoreId 9NMJD11KCRL0`) passes `verify` and
+`xgameruntime` discovery (`layout_destination 00000000 51`, `load_accepted 00000000 1`,
+`discover_accepted 00000000 1`) via 15 read-only file bind mounts (`61.04 MiB` on ext4); Nexus 0.5.1
+(`0.2.16`) still fails to mount it on a small root partition (`ERROR_DISK_FULL`) because zero-copy
+FUSE DLC projection (`xodus-dlc-projection-host` + runtime `package_view_open`) requires Nexus
+Launcher 0.6.x. Full in-game Phantom Liberty loading under 0.6.2 has not yet been tested (requires
+interactive Microsoft sign-in in 0.6.2).
 
 | Hogwarts Legacy | Cyberpunk 2077 |
 |---|---|
@@ -118,8 +133,30 @@ Tested up to the title screen only. Starting a save game was not part of the tes
   `GameLaunchHelper.exe`, VCLibs version bump, added `appLicensing`). The import therefore takes the
   root manifests from the container's package table, exactly as a Nexus install does. This was the
   only launch failure, and it was found by disassembling `package-registration.exe`.
-- **Windows installs are language-trimmed.** Other-language files exist as 0-byte placeholders
-  (Forza: 1,079). The games start anyway; those languages are simply not on disk.
+- **Windows Intelligent Delivery leaves 0-byte stubs that break games in-game.** Uninstalled
+  language packs exist on NTFS as 0-byte files whose XVD container length is > 0 (Cyberpunk: 6 voice
+  archives; Hogwarts: 36 pak/ucas/utoc files; Forza: 1,078 audio/radio files — distinct from genuine
+  empty files like `ForzaHorizon6.identity` where container length is 0). Left in place, Cyberpunk
+  opened `lang_de_text.archive`, hit 0-byte `lang_de_voice.archive`, aborted its archive scan, and
+  locked UI/subtitles to German with zero voiceovers. Simply omitting those stubs from disk also
+  crashes Cyberpunk (`Assert: Unexpected XPackageChunkAvailability: 3` in
+  `archiveHelperScarlett.cpp(108)`) because Nexus's `xgameruntime` (`Chunks.h`) returns
+  `Unavailable (3)` instead of `Installable (2)` for any chunk declared in `layout_*.xml` whose
+  files are absent. `xodusimport.py` 0.2.3+ therefore omits the 0-byte stubs, prunes their `<Chunk>`
+  blocks from the copied `layout_<GUID>.xml`, and prunes uninstalled voice entries (repointing
+  dangling `default_vo` to an installed voice) in `archive/pc/ArchiveLanguageMap.xml`.
+- **Standalone DLC requires file-level bind mounts, not directory bind mounts.** Nexus 0.6.x's
+  `core_content_files.rs` and `xodus-dlc-projection-host` refuse symlinks (`O_NOFOLLOW` /
+  `RESOLVE_NO_SYMLINKS`), while directory-level bind mounts cross `st_dev` so Wine (`fd_is_mount_point`)
+  tags them as `<JUNCTION>` (`FILE_ATTRIBUTE_REPARSE_POINT`), which `xgameruntime`'s
+  `content_directory()` rejects (`layout_none 80070002`). Putting real directories on ext4, copying
+  manifests and files `< 16 MiB`, and read-only bind-mounting only the large regular files (`>= 16 MiB`)
+  avoids both `<JUNCTION>` and `O_NOFOLLOW` while requiring `umask=022` on the NTFS mount
+  (`harden.sh` 0.1.1) to satisfy Nexus 0.6.x's `owned_game_data` (`mode & 0o002 == 0`).
+- **Nexus Launcher 0.6.x requires `.xodus-streaming.msixvc` to be a regular file.** `core_import.rs`
+  opens `.xodus-streaming.msixvc` with `O_NOFOLLOW`, rejecting the symlink used on 0.5.1. Since
+  0.2.4, `import` copies `.xodus-streaming.msixvc` by default (works on both 0.5.1 and 0.6.x; pass
+  `--symlink-container` on 0.5.1 to omit the copy).
 - **Zero padding is enough.** The report this project started from worried that Forza Horizon 6 checks
   its own executable. It boots fine with a copy whose last data unit is zero-filled (512 bytes past
   the PE's end). `fetch-tails` can replace that one 4 KiB page with the genuine one from the CDN
@@ -138,19 +175,23 @@ Tested up to the title screen only. Starting a save game was not part of the tes
   their artwork and add date, because an Install/Update click on such an entry would write into the
   Windows install.
 
-## Not handled
+## Not handled / caveats
 
-- **DLC that ships in its own container** (Cyberpunk 2077: Phantom Liberty has a sibling folder and
-  a second container with no encrypted images). The base game runs without it.
+- **Zero-copy DLC mounting requires Nexus Launcher 0.6.x.** `xodusimport.py` stages standalone
+  `MainPackageDependency` DLCs (such as Cyberpunk 2077: Phantom Liberty) with read-only file bind
+  mounts, and `xgameruntime` accepts the layout (`layout_destination 00000000`, `load_accepted`,
+  `discover_accepted`). Nexus 0.5.1 (`0.2.16`) still copies the full DLC tree on mount and runs out
+  of space on small Linux root partitions; use Nexus 0.6.x (`0.2.18+` with FUSE DLC projection) for
+  zero-copy DLC mounts. DLCs that contain `keep_encrypted` images are not yet handled.
 - **Call of Duty.** Its container lists 12 encrypted images and `xodus-cli run` needs every one of
   them complete. Three belong to the `sp26\` module, which is not downloaded on this install (3,043 of
   its 3,118 files are 0-byte), so `import` refuses the game. Those three images (221 MiB) would have to
   come from the CDN.
 - **Saves are not shared with Windows.** The games run in their own Proton prefix under
-  `~/.local/share/xodus-nexus/compatdata/<id>/`; whatever the title syncs through the Xbox cloud comes
-  back on its own.
-- **After a Windows game update** the encrypted copies are stale. The launcher then fails loudly
-  ("not a PE file"); `verify` says so and `refresh` rebuilds the import.
+  `~/.local/share/xodus-nexus/compatdata/<id>/` (or Nexus 0.6.x's profile); whatever the title syncs
+  through the Xbox cloud comes back on its own.
+- **After a Windows game update** the copied container and encrypted images are stale. `verify`
+  checks the live Windows container to detect updates and `refresh` rebuilds the import.
 
 ## Upstream
 

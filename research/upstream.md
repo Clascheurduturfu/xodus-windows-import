@@ -1,8 +1,7 @@
 # Upstream: where this could become a PR
 
-State of 2026-12-12. The tool is published as
+Updated 2026-12-17. The tool is published as
 [`Clascheurduturfu/xodus-windows-import`](https://github.com/Clascheurduturfu/xodus-windows-import).
-Nothing has been posted, forked or pushed to any Nexus repository.
 
 ## The three upstream repositories
 
@@ -10,9 +9,9 @@ Nexus is split in three, each in its own repository (`domsvoboda/nexus-launcher/
 
 | Repository | Language | Role | Issues | Outside PRs |
 |---|---|---|---|---|
-| `domsvoboda/nexus-launcher` | TypeScript / Electron | the desktop app | open | yes: 22 of the last 100 merged PRs |
-| `domsvoboda/nexus-backend` | Rust, fork of `xodus-gaming/xodus` | accounts, licences, downloads, `xodus-cli run` | disabled | unknown |
-| `domsvoboda/nexus-runtime` | Proton-based | the Wine runtime, incl. package registration | disabled | unknown |
+| `domsvoboda/nexus-launcher` | Rust (0.6.x native) / TypeScript (0.5.x Electron) | the desktop app | open | yes |
+| `domsvoboda/nexus-backend` | Rust, fork of `xodus-gaming/xodus` | accounts, licences, downloads, `xodus-cli run`, FUSE DLC projection | disabled | unknown |
+| `domsvoboda/nexus-runtime` / `nexus-xgameruntime` | Proton + C++ (`xgameruntime.dll`) | Wine runtime, package registration, `XPackage` chunk/DLC APIs | disabled | unknown |
 
 Rules worth knowing for the launcher (from its `CONTRIBUTING.md` and PR template):
 
@@ -100,31 +99,19 @@ change / checkpoint, evidence, known limitations.
 Option A is done. Its repository lives on the ext4 side, not on the Windows disk: git on ntfs-3g is
 slow and cannot store file modes.
 
-## Draft: comment on #593
+## Comment for #593
 
-> Reopening this as a data point rather than a request. I got a Windows Xbox-app install
-> (`.GAMES\<Game>`) to run through Nexus Launcher without copying the game, and it took less than the
-> error message suggests. Four titles reach their title screen: Forza Horizon 6, Hogwarts Legacy,
-> Cyberpunk 2077, Palworld. Tool and evidence: `<link>`.
+> Sharing a data point rather than reopening the request. I got Windows Xbox-app installs (`.GAMES\<Game>`) running through Nexus Launcher without re-downloading or writing to the NTFS partition. Four titles boot to their title/main menu on 0.5.1 (Forza Horizon 6, Hogwarts Legacy, Cyberpunk 2077, Palworld), and all four import as `installState: "ready"` on native 0.6.2. Tool and technical notes: https://github.com/Clascheurduturfu/xodus-windows-import
 >
-> What the Windows layout needed:
+> What the Windows layout needed (which may be useful context even if NTFS stays out of scope):
 >
-> 1. The `<GUID>` file next to `Content` *is* the container: it is a byte-identical prefix of
->    `.xodus-streaming.msixvc`. Linking it under that name is enough.
-> 2. Windows stores "keep encrypted" images at logical size; `xodus-cli run` wants them padded to
->    whole 4 KiB units and reports "incomplete local file". The ciphertext itself is identical, page
->    for page, to what the container's hash tree describes.
-> 3. The Nexus runtime compares the on-disk `appxmanifest.xml` with the container's copy and fails
->    with `0x8007000D` otherwise. Windows rewrites its deployed copy (`GameLaunchHelper.exe`,
->    VCLibs version, `appLicensing`), so the container's copy has to be used.
+> 1. **Container:** The `<GUID>` file next to `Content` is a byte-identical prefix of `.xodus-streaming.msixvc`. On 0.5.1 a symlink works; on 0.6.2 `core_import.rs` opens `.xodus-streaming.msixvc` with `O_NOFOLLOW`, so copying `<GUID>` as a regular file makes it `ready` on both.
+> 2. **Unpadded encrypted images:** Windows stores `keep_encrypted` images at logical size; `xodus-cli run` requires them padded to whole 4 KiB XTS units. The ciphertext matches the container's level-0 hash tree page for page; zero-padding the final unit is enough for all four tested titles.
+> 3. **Manifest mismatch:** Windows rewrites its deployed `appxmanifest.xml` (`GameLaunchHelper.exe`, VCLibs bump, `appLicensing`), which fails package registration with `0x8007000D`. Copying the root manifests from the container's user-data package table fixes it.
+> 4. **Intelligent Delivery 0-byte stubs (also worth noting for `nexus-xgameruntime`):** Windows installs leave uninstalled language chunks on disk as 0-byte files (`disk_size == 0`, container length > 0). In `nexus-xgameruntime`'s `Chunks.h`, 0-byte files pass `FindFirstFileW`/`CreateFileW` so chunks report `Ready (0)` (causing Cyberpunk 2077 to abort its archive scan on 0-byte `lang_de_voice.archive` and lock into German with no voiceovers), while omitting missing optional chunks returns `Unavailable (3)` instead of `Installable (2)` (hitting `Assert: Unexpected XPackageChunkAvailability: 3` in `archiveHelperScarlett.cpp(108)`). Pruning uninstalled chunks from the copied `layout_*.xml` (and `ArchiveLanguageMap.xml`) restored all 8 text packs + English/French voiceovers in Cyberpunk.
+> 5. **Standalone DLC (`MainPackageDependency`):** Mounting the NTFS volume read-only with `umask=022` (for `owned_game_data`) and staging large DLC files via read-only regular-file bind mounts inside real ext4 directories avoids Wine flagging cross-`st_dev` directory mounts as `<JUNCTION>` (`FILE_ATTRIBUTE_REPARSE_POINT`) while passing `O_NOFOLLOW` / `openat2(RESOLVE_NO_SYMLINKS)`. Under `xgameruntime`, Phantom Liberty moves from `layout_none 80070002` to `layout_destination 00000000` + `discover_accepted`.
 >
-> On the reliability concern: the import keeps everything the launcher and runtime read (container
-> link, manifests, a few encrypted images) inside a normal library directory on the native
-> filesystem, and only the bulk assets are reached through NTFS, read-only. On ntfs-3g I measured
-> 1.4–1.6 GB/s cold and small-file opens equal to ext4.
->
-> I understand not wanting to support shared NTFS libraries. Would an opt-in path that is clearly
-> labelled as unsupported be acceptable, or would you rather keep this outside the launcher?
+> Everything the launcher and runtime verify lives on native Linux ext4, while bulk read-only assets stay on NTFS (`ntfs-3g` measured 1.4–1.6 GB/s cold here). Totally understand keeping shared NTFS imports outside the launcher to avoid support burden — leaving this here for anyone else dual-booting, and in case the `Chunks.h` `Unavailable` vs `Installable` note is useful upstream.
 
 ## Draft: PR description for option C
 

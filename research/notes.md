@@ -11,12 +11,13 @@ what Nexus Launcher downloads into its library.
 
 | # | Fact | Consequence |
 |---|---|---|
-| 1 | The Windows `<GUID>` container is a byte-identical prefix of Nexus's `.xodus-streaming.msixvc` | the container can be linked, not copied or rebuilt |
+| 1 | The Windows `<GUID>` container is a byte-identical prefix of Nexus's `.xodus-streaming.msixvc` | symlink works on 0.5.1; Nexus 0.6.x opens it with `O_NOFOLLOW`, so copying `<GUID>` as a regular file works on both |
 | 2 | "Keep encrypted" images are the same ciphertext on disk as in the container, only not padded to 4 KiB units | copy a handful of files, zero-pad the last unit |
 | 3 | every encrypted region uses key id 0 | no per-file key handling; `xodus-cli` decrypts as for a Nexus install |
 | 4 | `xodus-cli run` refuses an encrypted image whose canonical path leaves the install directory | those files must be real copies inside real directories |
 | 5 | the Nexus runtime requires the on-disk `appxmanifest.xml` to equal the container's copy | take the root manifests from the container's package table |
-| 6 | nothing may be written to the Windows volume | read-only mount; everything else is a symlink |
+| 6 | Windows Intelligent Delivery leaves 0-byte stubs for uninstalled language chunks; `xgameruntime` treats 0-byte files as `Ready` and missing declared chunks as `Unavailable (3)` | omit 0-byte stubs (`disk == 0 && container_len > 0`), prune their `<Chunk>` blocks from `layout_*.xml` and uninstalled voices from `ArchiveLanguageMap.xml` |
+| 7 | nothing may be written to the Windows volume, and Nexus 0.6.x forbids world-writable payload files | read-only mount with `umask=022`; bulk assets symlinked (base games) or file-bind-mounted read-only (standalone DLC) |
 
 ## 2. Two container flavours
 
@@ -84,9 +85,30 @@ Hogwarts and Palworld already ended on a page boundary.
 with the level-0 hash entries. All pages matched for every importable title. No `.xsp` sidecar was
 needed: there was no drift between what Windows stores and what the container describes.
 
-**Trimmed languages.** Files for languages other than the installed ones exist as 0-byte
-placeholders: Hogwarts Legacy 36 files (15 GiB), Cyberpunk 2077 six voice archives (30 GiB), Forza
-Horizon 6 about 1,079 files (10 GiB). All four games start without them.
+**Trimmed languages (Windows Intelligent Delivery 0-byte stubs).** Files for languages other than
+the installed ones exist on NTFS as 0-byte placeholders whose container length is > 0: Hogwarts
+Legacy 36 files (12 chunks, 15 GiB), Cyberpunk 2077 6 voice archives (6 chunks, 30 GiB), Forza
+Horizon 6 1,078 files (21 chunks, 10 GiB; distinct from genuine 0-byte `ForzaHorizon6.identity`
+whose container length is 0).
+
+Testing Cyberpunk 2077 past the title screen on 2026-12-17 exposed a three-part interaction:
+1. With the 0-byte `lang_*_voice.archive` stubs exposed on disk, `xgameruntime`'s
+   `chunks_inspect_group()` (`domsvoboda/nexus-xgameruntime/src/System/Package/Chunks.h`) opens them
+   without checking `size > 0` and reports all voiceover chunks `Ready (0)`. Cyberpunk then scans
+   `archive/pc/content/` alphabetically, opens `lang_de_text.archive`, hits 0-byte
+   `lang_de_voice.archive`, aborts its archive loop (`/proc/<pid>/fd` showed only those two `lang_*`
+   files open), and locks the game into German UI/subtitles with zero voiceovers.
+2. Simply omitting those 6 stubs from disk crashes Cyberpunk immediately with
+   `Assert: Unexpected XPackageChunkAvailability: 3` (`archiveHelperScarlett.cpp(108)`), because
+   `Chunks.h` returns `XPackageChunkAvailability::Unavailable (3)` instead of `Installable (2)` when
+   a chunk declared in `layout_*.xml` is missing on disk.
+3. Pruning chunks `2203`–`2208` from `layout_*.xml` alone shifts the assert to
+   `archiveHelperScarlett.cpp(150)` / `(44)` because REDengine cross-checks `archive/pc/ArchiveLanguageMap.xml`
+   (including `voIDs.Exist(entry.keyVO)`). Pruning both the uninstalled `<Chunk>`s from the copied
+   `layout_*.xml` and the uninstalled voice entries (repointing dangling `default_vo` to an installed
+   voice) in a copied `ArchiveLanguageMap.xml` resolves all three: Cyberpunk opens all 10 installed
+   `lang_*` archives (8 text + EN/FR voices) and exposes all 8 text languages and both EN/FR voices
+   in Settings -> Language.
 
 **Not-downloaded modules.** Call of Duty keeps 14,660 empty files out of 34,495. Its `sp26\` module
 is almost entirely absent, including three encrypted images, which is why it cannot be imported.
@@ -175,12 +197,31 @@ All launches through `~/.config/xodus-nexus/shortcuts/launch-game <id>`.
 | 12:45 | Cyberpunk 2077 | `1 decrypted executable (85,031,888 bytes)`, `hr=00000000`, title screen, GPU 96 %, exit 0 |
 | 12:47 | Forza Horizon 6 | `1 decrypted executable (184,323,584 bytes)`, `hr=00000000`, title screen, exit 0 |
 | 12:49 | Palworld | `2 decrypted executables (176,846,848 bytes)`, `hr=00000000`, main menu, exit 0 |
-| 12:51 | Hogwarts Legacy, second launch | title screen reached after about 2.5 min of shader preparation, exit 0 |
+| 2026-12-12 12:51 | Hogwarts Legacy, second launch | title screen reached after about 2.5 min of shader preparation, exit 0 |
+| 2026-12-17 17:35 | Cyberpunk 2077 + Phantom Liberty (file-level bind mounts, 0.5.1 / 0.2.16) | `NEXUS_DLC_DIAGNOSTIC_V1`: `layout_destination 00000000 51`, `load_accepted 00000000 1`, `discover_accepted 00000000 1` (was `layout_none 80070002` with dir bind mounts); copy fallback fails `ERROR_DISK_FULL` on 15 GiB free `/` |
+| 2026-12-17 17:50 | Cyberpunk 2077 (`xodusimport` 0.2.3 stub + XML pruning, 0.5.1) | all 10 installed `lang_*` archives open in `/proc/<pid>/fd`, booted in English, Settings -> Language shows 2 audio (EN/FR) + 8 subtitle/UI options, cloud-synced `en-us`, exit 0 |
+| 2026-12-17 18:03 | All 4 base games (`xodusimport` 0.2.4 regular-file container) | imported into Nexus Launcher 0.6.2 (`--rust-core`): all 4 report `installState: "ready"`, `installMessage: null` |
 
-Games were stopped with the launcher's own stop path
-(`compatdata/<id>/xodus-proton-wine --nexus-stop-prefix`). No launch view was left behind.
+## 10. Standalone DLC & Nexus 0.6.x findings (2026-12-17)
 
-## 10. Reproduce
+- **Why directory bind mounts fail for DLC:** Wine's `dlls/ntdll/unix/file.c` (`fd_is_mount_point` +
+  `get_file_info`) marks any directory whose `st_dev` differs from its parent as `<JUNCTION>`
+  (`FILE_ATTRIBUTE_REPARSE_POINT`). `xgameruntime`'s `content_directory()` refuses
+  `FILE_ATTRIBUTE_REPARSE_POINT` on every directory in the DLC tree (`layout_none 80070002 51`).
+  Regular-file bind mounts (`S_ISREG`) are never flagged as `FILE_ATTRIBUTE_REPARSE_POINT` by Wine
+  and pass `O_NOFOLLOW` / `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)`
+  (which intentionally omits `RESOLVE_NO_XDEV` in `xodus-dlc-projection-host`).
+- **Nexus 0.6.x (`native-v0.6.2`) checks:**
+  - `core_import.rs` opens `.xodus-streaming.msixvc` with `O_NOFOLLOW` -> regular file copy needed
+    (symlinks leave `installState: "imported"`).
+  - `core_content_files.rs` and `core_import.rs` enforce `owned_game_data`: `uid == owner && mode & 0o002 == 0`
+    (NTFS mount must include `umask=022`, not `000`).
+  - `core_legacy_content.rs` discovers 0.5.1-staged DLC under
+    `<dataRoot>/content/<sha256(id\0canonical_path)[:32]>/<StoreId>` via `.nexus-content-complete.json`
+    (`0600`, `nlink == 1`) and `verify_legacy()`, then passes it to the 0.6.x FUSE projection host
+    (`xodus-dlc-projection-host` / `package_view_open` in `Mount.h`) for zero-copy mounting.
+
+## 11. Reproduce
 
 ```sh
 python3 -I xvdinfo.py info   '/media/barnabe/DISK/.GAMES/Hogwarts Legacy/C1084505-ABC1-4C27-B3FE-AB7040A5F302'
