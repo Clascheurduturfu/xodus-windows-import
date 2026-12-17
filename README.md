@@ -7,7 +7,7 @@ your licence.
 
 | File | What it is |
 |---|---|
-| `xodusimport.py` 0.2.4 | scans `.GAMES`, builds a Nexus-compatible view of a base game or standalone DLC, prunes uninstalled Intelligent Delivery stubs/chunks, verifies / refreshes / removes / registers it |
+| `xodusimport.py` 0.2.5 | scans `.GAMES`, builds a Nexus-compatible view of a base game or standalone DLC, prunes uninstalled Intelligent Delivery stubs/chunks, verifies / refreshes / removes / registers it |
 | `xvdinfo.py` 0.1.0 | parses XVD / MSIXVC containers and hash-checks local files against the container's hash tree (no key, no network) |
 | `harden.sh` 0.1.1 | one fstab entry so the Windows disk is mounted read-only with `umask=022` at every boot (needs sudo) |
 | `research/notes.md` | the technical record: container format, what `run` and the runtime require, Intelligent Delivery stubs, DLC file bind mounts, Nexus 0.6.x checks, experiment log |
@@ -153,9 +153,13 @@ interactive Microsoft sign-in in 0.6.2).
   manifests and files `< 16 MiB`, and read-only bind-mounting only the large regular files (`>= 16 MiB`)
   avoids both `<JUNCTION>` and `O_NOFOLLOW` while requiring `umask=022` on the NTFS mount
   (`harden.sh` 0.1.1) to satisfy Nexus 0.6.x's `owned_game_data` (`mode & 0o002 == 0`).
-- **Nexus Launcher 0.6.x requires `.xodus-streaming.msixvc` to be a regular file.** `core_import.rs`
-  opens `.xodus-streaming.msixvc` with `O_NOFOLLOW`, rejecting the symlink used on 0.5.1. Since
-  0.2.4, `import` copies `.xodus-streaming.msixvc` by default (works on both 0.5.1 and 0.6.x; pass
+- **Nexus Launcher 0.6.x requires `.xodus-streaming.msixvc` to be a regular file and real directories.**
+  `core_import.rs` opens `.xodus-streaming.msixvc` with `O_NOFOLLOW`, rejecting the symlink used on
+  0.5.1, and `core_vc_runtime.rs` / `open_windows_package_path` walk subdirectories (such as
+  `Engine/Extras/Redist/...`) with `O_DIRECTORY | O_NOFOLLOW`, which returns `ENOTDIR (os error 20)`
+  if a folder like Cyberpunk's `engine/` is a directory symlink. Since 0.2.5, `import` mirrors all
+  subdirectories as real `ext4` directories, symlinks only regular files inside them, preserves the
+  root directory inode across `rebuild`, and copies `.xodus-streaming.msixvc` by default (pass
   `--symlink-container` on 0.5.1 to omit the copy).
 - **Zero padding is enough.** The report this project started from worried that Forza Horizon 6 checks
   its own executable. It boots fine with a copy whose last data unit is zero-filled (512 bytes past

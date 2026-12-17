@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xvdinfo  # noqa: E402
 from xvdinfo import PAGE, pages, sha256_20  # noqa: E402
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 MARKER = ".xodus-import.json"
 DLC_MARKER = ".nexus-content-complete.json"
 DLC_META_PREFIX = ".xodus-import-"
@@ -1010,13 +1010,7 @@ def package_table_root(container):
 def _populate(dest, game_dir, content, container, container_path, copies, placeholders, exe, copy_container=True):
     package_root = package_table_root(container)
     placeholder_set = set(placeholders)
-    real_dirs = set()
-    for rel in list(copies) + list(placeholders):
-        parent = os.path.dirname(rel)
-        while parent:
-            real_dirs.add(parent)
-            parent = os.path.dirname(parent)
-    stats = {"copied_files": 0, "copied_bytes": 0, "file_links": 0, "dir_links": 0, "package_files": 0, "placeholders": 0}
+    stats = {"copied_files": 0, "copied_bytes": 0, "file_links": 0, "dir_links": 0, "real_dirs": 0, "package_files": 0, "placeholders": 0}
     records = []
 
     def keep_copy(rel, kind, length, stored_length, padded_bytes, source, **extra):
@@ -1026,19 +1020,19 @@ def _populate(dest, game_dir, content, container, container_path, copies, placeh
         stats["copied_files"] += 1
         stats["copied_bytes"] += length
 
+    # Mirror all subdirectories as real ext4 directories and symlink only regular files:
+    # Nexus Launcher 0.6.x walks package paths (e.g. Engine/Extras/Redist/...) with
+    # O_DIRECTORY | O_NOFOLLOW, which returns ENOTDIR (os error 20) on any directory symlink.
     for dirpath, dirnames, filenames in os.walk(content):
         rel_dir = os.path.relpath(dirpath, content)
         rel_dir = "" if rel_dir == "." else rel_dir
-        keep = []
+        dirnames.sort()
         for name in dirnames:
             rel = f"{rel_dir}/{name}" if rel_dir else name
-            if rel in real_dirs:
-                os.makedirs(os.path.join(dest, rel), exist_ok=True)
-                keep.append(name)
-            else:
-                os.symlink(os.path.join(dirpath, name), os.path.join(dest, rel))
-                stats["dir_links"] += 1
-        dirnames[:] = keep
+            dpath = os.path.join(dest, rel)
+            os.makedirs(dpath, mode=0o755, exist_ok=True)
+            os.chmod(dpath, 0o755)
+            stats["real_dirs"] += 1
         for name in sorted(filenames):
             rel = f"{rel_dir}/{name}" if rel_dir else name
             src, target = os.path.join(dirpath, name), os.path.join(dest, rel)
@@ -1206,8 +1200,9 @@ def verify(dest, quiet=False):
     print(f"  source        : {source['game_dir']}")
     print(f"  copied files  : {len(marker['copied'])} ({human(sum(r['length'] for r in marker['copied']))}), "
           f"hash-checked images: {checked}, dangling links: {missing}")
-    print(f"  links         : {marker['stats']['file_links']} files + {marker['stats']['dir_links']} directories into the NTFS tree, "
-          f"{marker['stats']['placeholders']} zero-byte chunk stubs omitted (content Windows never downloaded)")
+    print(f"  links         : {marker['stats']['file_links']} files"
+          + (f" across {marker['stats']['real_dirs']} real directories" if marker['stats'].get('real_dirs') else f" + {marker['stats']['dir_links']} directories")
+          + f" into the NTFS tree, {marker['stats']['placeholders']} zero-byte chunk stubs omitted (content Windows never downloaded)")
     for note in notes:
         print(f"  note          : {note}")
     for problem in problems:
@@ -1230,9 +1225,6 @@ def rebuild(dest, source, images_changed):
     foreign = []
     for dirpath, dirnames, filenames in os.walk(dest, followlinks=False):
         rel_dir = os.path.relpath(dirpath, dest)
-        for name in dirnames:
-            if not os.path.islink(os.path.join(dirpath, name)) and (name if rel_dir == "." else os.path.join(rel_dir, name)) not in expected_dirs:
-                foreign.append(name + "/")
         for name in filenames:
             rel = name if rel_dir == "." else os.path.join(rel_dir, name)
             if not os.path.islink(os.path.join(dirpath, name)) and rel not in recorded:
@@ -1243,13 +1235,9 @@ def rebuild(dest, source, images_changed):
                          "then run `refresh` again")
     if os.path.lexists(lock) and (launcher_running() or os.path.getsize(lock) != 0):
         raise SystemExit("xodusimport: the Nexus Launcher is using this import; close it, then run `refresh` again")
-    remove(dest, quiet=True)
+    remove(dest, quiet=True, keep_root=True)
     if os.path.lexists(lock):
         os.unlink(lock)  # the launcher's own empty lock; it is recreated on the next launch
-    try:
-        os.rmdir(dest)
-    except OSError:
-        pass  # `build` refuses a directory that is not empty
     copy_container = source.get("container_mode", "symlink") == "copy"
     marker = build(source["game_dir"], dest, source["container"] if os.path.isfile(source["container"]) else None, copy_container=copy_container)
     s = marker["stats"]
@@ -1401,10 +1389,11 @@ def fetch_tails(dest, dry_run=False):
     return 0
 
 
-def remove(dest, quiet=False):
+def remove(dest, quiet=False, keep_root=False):
     """Delete only what this tool created: links, the recorded copies, then empty directories."""
     marker = load_marker(dest)
     recorded = {r["path"] for r in marker["copied"]} | {MARKER, CONTAINER_NAME}
+    dest_norm = os.path.normpath(dest)
     removed = 0
     for dirpath, dirnames, filenames in os.walk(dest, followlinks=False, topdown=False):
         for name in filenames:
@@ -1420,6 +1409,8 @@ def remove(dest, quiet=False):
             if os.path.islink(full):
                 os.unlink(full)
                 removed += 1
+        if keep_root and os.path.normpath(dirpath) == dest_norm:
+            continue
         try:
             os.rmdir(dirpath)
         except OSError:

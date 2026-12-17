@@ -214,6 +214,12 @@ All launches through `~/.config/xodus-nexus/shortcuts/launch-game <id>`.
 - **Nexus 0.6.x (`native-v0.6.2`) checks:**
   - `core_import.rs` opens `.xodus-streaming.msixvc` with `O_NOFOLLOW` -> regular file copy needed
     (symlinks leave `installState: "imported"`).
+  - `open_windows_package_path()` (`core.rs`, called by `core_vc_runtime.rs` for
+    `Engine/Extras/Redist/en-us/vc_redist.x64.exe`) walks subdirectories with
+    `O_DIRECTORY | O_NOFOLLOW`, which returns `ENOTDIR (os error 20)` on any directory symlink
+    (e.g. Cyberpunk's `engine/`). `xodusimport.py` 0.2.5 therefore creates real `ext4` directories
+    for the full folder skeleton and symlinks only regular files inside them, while preserving the
+    import root directory's inode across rebuilds (`importIdentity`).
   - `core_content_files.rs` and `core_import.rs` enforce `owned_game_data`: `uid == owner && mode & 0o002 == 0`
     (NTFS mount must include `umask=022`, not `000`).
   - `core_legacy_content.rs` discovers 0.5.1-staged DLC under
