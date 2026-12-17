@@ -201,6 +201,7 @@ All launches through `~/.config/xodus-nexus/shortcuts/launch-game <id>`.
 | 2026-12-17 17:35 | Cyberpunk 2077 + Phantom Liberty (file-level bind mounts, 0.5.1 / 0.2.16) | `NEXUS_DLC_DIAGNOSTIC_V1`: `layout_destination 00000000 51`, `load_accepted 00000000 1`, `discover_accepted 00000000 1` (was `layout_none 80070002` with dir bind mounts); copy fallback fails `ERROR_DISK_FULL` on 15 GiB free `/` |
 | 2026-12-17 17:50 | Cyberpunk 2077 (`xodusimport` 0.2.3 stub + XML pruning, 0.5.1) | all 10 installed `lang_*` archives open in `/proc/<pid>/fd`, booted in English, Settings -> Language shows 2 audio (EN/FR) + 8 subtitle/UI options, cloud-synced `en-us`, exit 0 |
 | 2026-12-17 18:03 | All 4 base games (`xodusimport` 0.2.4 regular-file container) | imported into Nexus Launcher 0.6.2 (`--rust-core`): all 4 report `installState: "ready"`, `installMessage: null` |
+| 2026-12-17 18:18 | Cyberpunk 2077 + Phantom Liberty (`xodusimport` 0.2.5 real ext4 dirs, Nexus 0.6.2) | launched cleanly in Nexus 0.6.2 after fixing `ENOTDIR` on symlinked `engine/`; Phantom Liberty loaded live in-game with no `ERROR 92522` / download popup |
 
 ## 10. Standalone DLC & Nexus 0.6.x findings (2026-12-17)
 

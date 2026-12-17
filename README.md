@@ -109,14 +109,13 @@ import as `installState: "ready"` in Nexus Launcher 0.6.2 (native Rust, `xodus-c
 | Forza Horizon 6 3.498.592.0 (150 GiB) | `forzahorizon6.exe` 184 MB | 1,078 (21 chunks; genuine empty `ForzaHorizon6.identity` preserved) | title screen on 0.5.1 (~1 min); `ready` on 0.6.2 |
 | Palworld 1.10.2999.0 / 1.10.6683.0 (31 GiB) | `Palworld-WinGDK-Shipping.exe` 154 MB + `CrashReportClient.exe` 22.9 MB | 0 | main menu on 0.5.1 (1.10.2999.0); updated via `refresh` to 1.10.6683.0; `ready` on 0.6.2 |
 
-Base games were tested up to the main menu / Settings only (starting a save game was not part of
-the test). Cyberpunk 2077: Phantom Liberty (30.11 GiB, `StoreId 9NMJD11KCRL0`) passes `verify` and
-`xgameruntime` discovery (`layout_destination 00000000 51`, `load_accepted 00000000 1`,
-`discover_accepted 00000000 1`) via 15 read-only file bind mounts (`61.04 MiB` on ext4); Nexus 0.5.1
-(`0.2.16`) still fails to mount it on a small root partition (`ERROR_DISK_FULL`) because zero-copy
-FUSE DLC projection (`xodus-dlc-projection-host` + runtime `package_view_open`) requires Nexus
-Launcher 0.6.x. Full in-game Phantom Liberty loading under 0.6.2 has not yet been tested (requires
-interactive Microsoft sign-in in 0.6.2).
+Base games were tested up to the main menu / Settings (and Cyberpunk 2077 past the main menu with
+Phantom Liberty). **Cyberpunk 2077: Phantom Liberty** (30.11 GiB, `StoreId 9NMJD11KCRL0`) is
+verified live in-game on Nexus Launcher 0.6.2 (`xodusimport.py` 0.2.5): staged via 15 read-only
+file bind mounts (`61.04 MiB` on ext4), accepted by `xgameruntime` (`layout_destination 00000000 51`,
+`load_accepted 00000000 1`, `discover_accepted 00000000 1`), and loads cleanly in Cyberpunk with no
+`ERROR 92522` or download prompt. (On Nexus 0.5.1 / `0.2.16`, mounting still hits `ERROR_DISK_FULL`
+on a small root partition because zero-copy DLC mounting requires Nexus 0.6.x.)
 
 | Hogwarts Legacy | Cyberpunk 2077 |
 |---|---|
